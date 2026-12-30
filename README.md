@@ -1,6 +1,6 @@
-# Angry Bird
+# Angry Birds Game
 
-An angry bird game you play with your hand. A webcam tracks your hand and fingers, and your gestures fire angry birds at towers of wood, stone and glass to knock out the minion pigs hiding in them.
+An angry birds game you play with your hand. A webcam tracks your hand and fingers, and your gestures fire angry birds at towers of wood, stone and glass to knock out the minion pigs hiding in them.
 
 Everything is in one file, `index.html`. It runs in the browser, with no install or build step.
 
@@ -48,11 +48,11 @@ Some levels have raised dirt hills, which can't be destroyed. After level 10 you
 Browsers often block the camera for a page opened straight from disk, so serve the folder locally:
 
 ```bash
-git clone https://github.com/Sylvia-w-ang/angrybird.git
+git clone https://github.com/Sylvia-w-ang/angrybirds.git
 ```
 
 ```bash
-cd angrybird
+cd angrybirds
 ```
 
 ```bash
