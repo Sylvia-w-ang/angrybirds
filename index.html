@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Angry Bird Game</title>
-<meta name="claude:search" content="A slingshot physics game controlled by hand tracking through your webcam. Pinch your thumb and index finger to grab a round bird, pull back to aim, and open your fingers to fling it at wooden, stone and glass towers guarding spiky purple blobs. Works with a mouse too.">
+<meta name="claude:search" content="An angry bird game controlled by hand tracking through your webcam. Pinch your thumb and index finger to grab an angry bird, pull back to aim, and open your fingers to fling it at wooden, stone and glass towers guarding minion pigs. Works with a mouse too.">
 <link href="https://fonts.googleapis.com/css2?family=Baloo+2:wght@500;700;800&display=swap" rel="stylesheet">
 <style>
 :root{--ink:#1d2340;--accent:#ff8a1f;--panel:#fffdf6}
@@ -43,7 +43,7 @@ button:focus-visible{outline:3px solid #fff;outline-offset:2px}
   <p>Knock the minion pigs off their towers, using just your hand.</p>
   <ol>
     <li>Hold one hand up in front of the camera.</li>
-    <li><b>Pinch</b> your thumb and index finger together to grab the bird.</li>
+    <li><b>Pinch</b> your thumb and index finger together to grab the angry bird.</li>
     <li>Keep pinching and <b>pull your hand back</b> to aim.</li>
     <li><b>Open your fingers</b> to launch.</li>
   </ol>
@@ -404,12 +404,12 @@ function finish(won) {
     const bonus = (birdsLeft + (birdState === 'ready' ? 1 : 0)) * 10000;
     score += bonus;
     $('endTitle').textContent = level === LEVELS.length - 1 ? 'You beat every level!' : 'Level clear!';
-    $('endText').textContent = (bonus ? `Unused-bird bonus: ${bonus.toLocaleString()}. ` : '') + `Score: ${score.toLocaleString()}`;
+    $('endText').textContent = (bonus ? `Unused angry bird bonus: ${bonus.toLocaleString()}. ` : '') + `Score: ${score.toLocaleString()}`;
     $('endBtn').textContent = level === LEVELS.length - 1 ? 'Play again' : 'Next level';
     $('endBtn').onclick = () => { if (level === LEVELS.length - 1) score = levelScore = 0; loadLevel(level + 1, true); };
   } else {
-    $('endTitle').textContent = 'Out of birds';
-    $('endText').textContent = `${targets} spike-blob${targets > 1 ? 's' : ''} still standing.`;
+    $('endTitle').textContent = 'Out of angry birds';
+    $('endText').textContent = `${targets} minion pig${targets > 1 ? 's' : ''} still standing.`;
     $('endBtn').textContent = 'Try again';
     $('endBtn').onclick = () => loadLevel(level);
   }
@@ -421,9 +421,9 @@ function updateTip() {
   let t = '';
   if (usingHand && !ended) {
     if (!hand.seen) t = 'Show one hand to the camera';
-    else if (birdState === 'ready') t = 'Pinch to grab the bird';
+    else if (birdState === 'ready') t = 'Pinch to grab the angry bird';
     else if (birdState === 'aiming') t = 'Pull back to aim, open fingers to launch';
-  } else if (!usingHand && birdState === 'ready' && !ended && frame < 600) t = 'Drag the bird back and let go';
+  } else if (!usingHand && birdState === 'ready' && !ended && frame < 600) t = 'Drag the angry bird back and let go';
   tip.textContent = t; tip.classList.toggle('hidden', !t);
 }
 
