@@ -48,11 +48,11 @@ Some levels have raised dirt hills, which can't be destroyed. After level 10 you
 Browsers often block the camera for a page opened straight from disk, so serve the folder locally:
 
 ```bash
-git clone https://github.com/Sylvia-w-ang/angry-bird.git
+git clone https://github.com/Sylvia-w-ang/angrybird.git
 ```
 
 ```bash
-cd angry-bird
+cd angrybird
 ```
 
 ```bash
