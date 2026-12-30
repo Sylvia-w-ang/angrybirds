@@ -1,0 +1,613 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Sling Flock</title>
+<meta name="claude:search" content="A slingshot physics game controlled by hand tracking through your webcam. Pinch your thumb and index finger to grab a round bird, pull back to aim, and open your fingers to fling it at wooden, stone and glass towers guarding spiky purple blobs. Works with a mouse too.">
+<link href="https://fonts.googleapis.com/css2?family=Baloo+2:wght@500;700;800&display=swap" rel="stylesheet">
+<style>
+:root{--ink:#1d2340;--accent:#ff8a1f;--panel:#fffdf6}
+*{box-sizing:border-box}
+html,body{margin:0;height:100%;overflow:hidden;background:#7cc6f0;font-family:"Baloo 2",system-ui,sans-serif;color:var(--ink)}
+canvas#game{display:block;width:100vw;height:100vh;touch-action:none}
+#hud{position:fixed;top:12px;left:16px;right:16px;display:flex;justify-content:flex-end;align-items:center;pointer-events:none;font-weight:800;font-size:24px;color:#fff;text-shadow:0 2px 0 #1d2340aa}
+#hud .r{display:flex;gap:18px;align-items:center}
+#hud button{pointer-events:auto}
+button{font:inherit;font-weight:800;font-size:18px;border:0;border-radius:14px;padding:10px 20px;min-height:44px;cursor:pointer;background:var(--accent);color:#fff;box-shadow:0 4px 0 #b85a07}
+button.alt{background:#fff;color:var(--ink);box-shadow:0 4px 0 #9fb3c8}
+button:focus-visible{outline:3px solid #fff;outline-offset:2px}
+#cam{position:fixed;left:16px;top:16px;width:240px;aspect-ratio:4/3;border-radius:14px;overflow:hidden;border:4px solid #fff;box-shadow:0 6px 20px #0004;background:#000;display:none}
+#cam video,#cam canvas{position:absolute;inset:0;width:100%;height:100%;transform:scaleX(-1);object-fit:cover}
+#tip{position:fixed;left:50%;bottom:18px;transform:translateX(-50%);background:#1d2340cc;color:#fff;padding:6px 16px;border-radius:999px;font-weight:700;font-size:17px;pointer-events:none;white-space:nowrap}
+.overlay{position:fixed;inset:0;display:grid;place-items:center;background:#1d234066;z-index:5}
+.card{background:var(--panel);border-radius:24px;padding:28px 32px;max-width:520px;width:calc(100% - 32px);text-align:center;box-shadow:0 10px 0 #1d234033}
+.card h1{font-size:46px;line-height:1.05;margin:0 0 8px}
+.card h2{font-size:36px;line-height:1.05;margin:0 0 6px}
+.card p{font-size:17px;margin:6px 0 14px}
+.card ol{text-align:left;font-size:17px;margin:0 0 18px;padding-left:22px}
+.card .btns{display:flex;gap:12px;justify-content:center;flex-wrap:wrap}
+#err{color:#c0262d;font-weight:700}
+.hidden{display:none!important}
+</style>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/matter-js/0.19.0/matter.min.js"></script>
+</head>
+<body>
+<canvas id="game"></canvas>
+<div id="hud"><div class="r"><span id="lvl">Level 1</span><span id="score">0</span><button class="alt" id="restartBtn">Restart</button></div></div>
+<div id="cam"><video id="video" playsinline muted></video><canvas id="camc" width="320" height="240"></canvas></div>
+<div id="tip" class="hidden"></div>
+
+<div class="overlay" id="startOv"><div class="card">
+  <h1>Sling Flock</h1>
+  <p>Knock the grumpy spike-blobs off their towers, using just your hand.</p>
+  <ol>
+    <li>Hold one hand up in front of the camera.</li>
+    <li><b>Pinch</b> your thumb and index finger together to grab the bird.</li>
+    <li>Keep pinching and <b>pull your hand back</b> to aim.</li>
+    <li><b>Open your fingers</b> to launch.</li>
+  </ol>
+  <div class="btns"><button id="camBtn">Start with camera</button><button class="alt" id="mouseBtn">Play with mouse</button></div>
+  <p id="err"></p>
+</div></div>
+
+<div class="overlay hidden" id="endOv"><div class="card">
+  <h2 id="endTitle">Level clear!</h2>
+  <p id="endText"></p>
+  <div class="btns"><button id="endBtn">Next level</button></div>
+  <p style="font-size:14px;margin:12px 0 0">Pinch or click to continue</p>
+</div></div>
+
+<script type="module">
+{
+const {Engine, Bodies, Body, Composite, Events} = Matter;
+const W = 1600, H = 900, G = 820;              // world size, ground top
+const ANCHOR = {x: 270, y: 640};               // slingshot pouch rest point
+const MAX_PULL = 150, POWER = 0.21, BIRD_R = 22;
+const STEP = 1000 / 60, GRAV = 0.001 * STEP * STEP;
+
+const cv = document.getElementById('game'), ctx = cv.getContext('2d');
+const $ = id => document.getElementById(id);
+let scale = 1, offX = 0, offY = 0;
+function resize() {
+  const dpr = devicePixelRatio || 1;
+  cv.width = innerWidth * dpr; cv.height = innerHeight * dpr;
+  scale = Math.min(innerWidth / W, innerHeight / H);
+  offX = (innerWidth - W * scale) / 2; offY = (innerHeight - H * scale) / 2;
+}
+addEventListener('resize', resize); resize();
+
+// ---------- world ----------
+const engine = Engine.create();
+engine.gravity.y = 1;
+const MAT = {
+  wood:  {hp: 8,  density: 0.0015, friction: 0.7, fill: '#d59a52', edge: '#8a5a24'},
+  stone: {hp: 22, density: 0.004,  friction: 0.9, fill: '#a5adb8', edge: '#5e6672'},
+  glass: {hp: 3,  density: 0.001,  friction: 0.3, fill: '#bfe9ff', edge: '#5fa9cf'},
+};
+const BIRD_COLORS = ['#ff5b4a', '#ffc52e', '#3ec7c2', '#ff7fb6', '#7f8cff'];
+
+let level = 0, score = 0, levelScore = 0, birdsLeft = 0, targets = 0, frame = 0, graceUntil = 0;
+let bird = null, birdState = 'none', flightStart = 0, slowFrames = 0, endPending = 0;
+let particles = [], popups = [], toRemove = new Set(), ended = false, endAt = 0;
+let pouch = {...ANCHOR};
+
+const blocks = new Set();
+function addBlock(type, x, y, w, h) {
+  const m = MAT[type];
+  const b = Bodies.rectangle(x, y, w, h, {density: m.density, friction: m.friction, restitution: 0.05, frictionStatic: 1});
+  b.kind = type; b.hp = m.hp; b.maxHp = m.hp; b.w = w; b.h = h;
+  Composite.add(engine.world, b); blocks.add(b); return b;
+}
+function addTarget(x, y, r = 22) {
+  const b = Bodies.circle(x, y, r, {density: 0.002, friction: 0.6, restitution: 0.2});
+  b.kind = 'target'; b.hp = 3; b.maxHp = 3; b.r = r; b.seed = Math.random() * 6;
+  Composite.add(engine.world, b); blocks.add(b); targets++; return b;
+}
+// two posts and a beam; returns the y of the beam's top surface
+function frameAt(cx, base, span, h, pt, bt) {
+  addBlock(pt, cx - span / 2, base - h / 2, 22, h);
+  addBlock(pt, cx + span / 2, base - h / 2, 22, h);
+  addBlock(bt, cx, base - h - 11, span + 44, 22);
+  return base - h - 22;
+}
+// a solid dirt hill that can't be destroyed; returns the y of its top
+let ledges = [];
+function addLedge(cx, top, w) {
+  const b = Bodies.rectangle(cx, (top + G) / 2 + 10, w, G - top + 20, {isStatic: true, friction: 1});
+  b.kind = 'ground'; b.w = w; b.top = top;
+  Composite.add(engine.world, b); ledges.push(b); return top;
+}
+const LEVELS = [
+  {birds: 3, build() {
+    const t = frameAt(1150, G, 130, 110, 'wood', 'wood');
+    addTarget(1150, G - 22); addTarget(1150, t - 22);
+    addBlock('glass', 1360, G - 40, 56, 80); addTarget(1360, G - 80 - 22, 18);
+  }},
+  {birds: 4, build() {
+    let t = frameAt(1050, G, 130, 110, 'stone', 'wood');
+    const t2 = frameAt(1050, t, 110, 90, 'glass', 'glass');
+    addTarget(1050, G - 22); addTarget(1050, t - 22); addTarget(1050, t2 - 22);
+    const t3 = frameAt(1320, G, 150, 140, 'wood', 'stone');
+    addTarget(1320, G - 22); addTarget(1320, t3 - 22);
+  }},
+  {birds: 5, build() {
+    const a = frameAt(1000, G, 120, 110, 'wood', 'wood');
+    frameAt(1200, G, 120, 110, 'wood', 'wood');
+    const b = frameAt(1100, a, 200, 100, 'stone', 'stone');
+    const c = frameAt(1100, b, 90, 80, 'glass', 'wood');
+    addTarget(1000, G - 22); addTarget(1200, G - 22); addTarget(1050, a - 22);
+    addTarget(1100, b - 22); addTarget(1100, c - 22);
+    addBlock('stone', 1400, G - 70, 30, 140); addBlock('stone', 1490, G - 70, 30, 140);
+    addBlock('wood', 1445, G - 151, 150, 22); addTarget(1445, G - 22, 24);
+  }},
+  {birds: 5, build() {
+    for (let i = 0; i < 4; i++) addBlock('stone', 900 + i * 40, G - 30, 36, 60);
+    let t = frameAt(1180, G, 160, 120, 'glass', 'stone');
+    t = frameAt(1180, t, 120, 100, 'wood', 'wood');
+    t = frameAt(1180, t, 80, 80, 'stone', 'glass');
+    addTarget(1180, G - 22); addTarget(1180, G - 142 - 22); addTarget(1180, t - 22);
+    const r = frameAt(1420, G, 110, 180, 'wood', 'wood');
+    addTarget(1420, G - 22); addTarget(1420, r - 22, 26);
+  }},
+  // 5: fort on a cliff
+  {birds: 4, build() {
+    const L = addLedge(1300, G - 160, 320);
+    const t = frameAt(1240, L, 110, 100, 'wood', 'wood');
+    addTarget(1240, L - 22); addTarget(1240, t - 22);
+    const u = frameAt(1390, L, 70, 80, 'glass', 'glass');
+    addTarget(1390, L - 22); addTarget(1390, u - 22, 18);
+    addBlock('glass', 960, G - 50, 22, 100); addTarget(1010, G - 22);
+  }},
+  // 6: twin towers
+  {birds: 4, build() {
+    let a = frameAt(1050, G, 100, 100, 'wood', 'wood');
+    addTarget(1050, G - 22); addTarget(1050, a - 22);
+    a = frameAt(1050, a, 80, 90, 'wood', 'wood'); addTarget(1050, a - 22);
+    let b = frameAt(1340, G, 100, 100, 'stone', 'wood');
+    addTarget(1340, G - 22); addTarget(1340, b - 22);
+    b = frameAt(1340, b, 80, 90, 'glass', 'stone'); addTarget(1340, b - 22);
+  }},
+  // 7: glass house
+  {birds: 5, build() {
+    const t = frameAt(1200, G, 260, 120, 'stone', 'wood');
+    addTarget(1130, G - 22); addTarget(1200, G - 22); addTarget(1270, G - 22);
+    const l = frameAt(1130, t, 80, 80, 'glass', 'glass');
+    const r = frameAt(1270, t, 80, 80, 'glass', 'glass');
+    addTarget(1130, t - 22); addTarget(1270, t - 22); addTarget(1130, l - 22, 18); addTarget(1270, r - 22, 18);
+  }},
+  // 8: stone bunker
+  {birds: 5, build() {
+    for (let i = 0; i < 3; i++) addBlock('stone', 980, G - 30 - i * 60, 36, 60);
+    const t = frameAt(1250, G, 180, 100, 'stone', 'stone');
+    addTarget(1215, G - 22); addTarget(1285, G - 22);
+    const u = frameAt(1250, t, 100, 90, 'wood', 'glass');
+    addTarget(1250, t - 22); addTarget(1250, u - 22);
+    const L = addLedge(1490, G - 100, 160);
+    addBlock('wood', 1450, L - 40, 22, 80); addTarget(1500, L - 22, 24);
+  }},
+  // 9: hilltop skyline
+  {birds: 6, build() {
+    const t0 = frameAt(980, G, 120, 100, 'wood', 'glass');
+    addTarget(980, G - 22); addTarget(980, t0 - 22);
+    const L = addLedge(1360, G - 240, 340);
+    let a = frameAt(1270, L, 100, 100, 'wood', 'stone');
+    addTarget(1270, L - 22);
+    a = frameAt(1270, a, 80, 80, 'glass', 'wood');
+    addTarget(1270, a + 102 - 22); addTarget(1270, a - 22);
+    const b = frameAt(1440, L, 80, 120, 'stone', 'wood');
+    addTarget(1440, L - 22); addTarget(1440, b - 22);
+  }},
+  // 10: the grand castle
+  {birds: 6, build() {
+    addBlock('stone', 850, G - 30, 36, 60); addBlock('stone', 850, G - 90, 36, 60);
+    const a = frameAt(1000, G, 120, 110, 'stone', 'wood');
+    frameAt(1200, G, 120, 110, 'stone', 'wood');
+    const b = frameAt(1100, a, 200, 100, 'wood', 'stone');
+    const c = frameAt(1100, b, 90, 80, 'glass', 'glass');
+    addTarget(1000, G - 22); addTarget(1200, G - 22); addTarget(1050, a - 22);
+    addTarget(1100, b - 22); addTarget(1100, c - 22, 26);
+    const r = frameAt(1420, G, 90, 150, 'wood', 'stone');
+    const r2 = frameAt(1420, r, 70, 80, 'glass', 'glass');
+    addTarget(1420, G - 22); addTarget(1420, r - 22); addTarget(1420, r2 - 22, 18);
+  }},
+];
+
+function clearWorld() {
+  Composite.clear(engine.world, false);
+  blocks.clear(); ledges = []; bird = null; targets = 0; particles = []; popups = [];
+  const ground = Bodies.rectangle(W / 2, G + 200, W * 4, 400, {isStatic: true, friction: 1});
+  ground.kind = 'ground';
+  Composite.add(engine.world, ground);
+}
+function loadLevel(i, keepScore = false) {
+  level = i % LEVELS.length; clearWorld();
+  if (keepScore) levelScore = score; else score = levelScore;
+  LEVELS[level].build();
+  birdsLeft = LEVELS[level].birds; ended = false; endPending = 0;
+  graceUntil = frame + 90; birdState = 'none';
+  $('lvl').textContent = 'Level ' + (level + 1);
+  $('endOv').classList.add('hidden');
+  nextBird();
+}
+function nextBird() {
+  if (birdsLeft <= 0) { birdState = 'none'; return; }
+  birdsLeft--;
+  bird = Bodies.circle(ANCHOR.x, ANCHOR.y, BIRD_R, {density: 0.004, friction: 0.5, restitution: 0.35, isStatic: true});
+  bird.kind = 'bird'; bird.color = BIRD_COLORS[(LEVELS[level].birds - birdsLeft - 1) % BIRD_COLORS.length];
+  Composite.add(engine.world, bird);
+  birdState = 'ready'; pouch = {...ANCHOR};
+}
+
+// ---------- damage ----------
+Events.on(engine, 'collisionStart', e => {
+  if (frame < graceUntil) return;
+  for (const p of e.pairs) {
+    const A = p.bodyA.parent, B = p.bodyB.parent;
+    const dvx = A.velocity.x - B.velocity.x, dvy = A.velocity.y - B.velocity.y;
+    const impact = Math.hypot(dvx, dvy);
+    if (impact < 2.2) continue;
+    hurt(A, impact, B); hurt(B, impact, A);
+  }
+});
+function hurt(b, impact, other) {
+  if (!b.hp || toRemove.has(b)) return;
+  const om = other.isStatic ? 6 : other.mass;
+  b.hp -= (impact - 2.2) * Math.min(2, Math.max(0.3, om / 4));
+  if (b.hp <= 0) toRemove.add(b);
+}
+function destroy(b) {
+  Composite.remove(engine.world, b); blocks.delete(b);
+  const isT = b.kind === 'target';
+  const pts = isT ? 5000 : b.kind === 'stone' ? 800 : 500;
+  score += pts; popups.push({x: b.position.x, y: b.position.y, t: 0, txt: pts, big: isT});
+  const col = isT ? '#a36be0' : MAT[b.kind].fill;
+  for (let i = 0; i < (isT ? 22 : 12); i++) {
+    const a = Math.random() * Math.PI * 2, s = 2 + Math.random() * 5;
+    particles.push({x: b.position.x, y: b.position.y, vx: Math.cos(a) * s, vy: Math.sin(a) * s - 2, life: 40 + Math.random() * 20, c: col, r: 3 + Math.random() * 5});
+  }
+  if (isT) { targets--; if (targets === 0 && !ended) endPending = frame + 70; }
+}
+function poof(x, y) {
+  for (let i = 0; i < 14; i++) {
+    const a = Math.random() * Math.PI * 2, s = 1 + Math.random() * 3;
+    particles.push({x, y, vx: Math.cos(a) * s, vy: Math.sin(a) * s, life: 30, c: '#ffffff', r: 6 + Math.random() * 6});
+  }
+}
+
+// ---------- slingshot control (shared by hand + mouse) ----------
+let grabOrigin = null;
+const ctl = {
+  grab(x, y, relative) {
+    if (birdState !== 'ready' || ended) return false;
+    if (!relative && Math.hypot(x - ANCHOR.x, y - ANCHOR.y) > 70) return false;
+    grabOrigin = relative ? {x, y} : {x: ANCHOR.x, y: ANCHOR.y};
+    birdState = 'aiming'; return true;
+  },
+  move(x, y, gain = 1) {
+    if (birdState !== 'aiming') return;
+    let dx = (x - grabOrigin.x) * gain, dy = (y - grabOrigin.y) * gain;
+    const d = Math.hypot(dx, dy);
+    if (d > MAX_PULL) { dx *= MAX_PULL / d; dy *= MAX_PULL / d; }
+    pouch = {x: ANCHOR.x + dx, y: Math.min(ANCHOR.y + dy, G - BIRD_R)};
+    Body.setPosition(bird, pouch);
+  },
+  release() {
+    if (birdState !== 'aiming') return;
+    const dx = ANCHOR.x - pouch.x, dy = ANCHOR.y - pouch.y;
+    if (Math.hypot(dx, dy) < 25) { birdState = 'ready'; pouch = {...ANCHOR}; Body.setPosition(bird, pouch); return; }
+    Body.setStatic(bird, false);
+    Body.setPosition(bird, pouch);
+    Body.setVelocity(bird, {x: dx * POWER, y: dy * POWER});
+    Body.setAngularVelocity(bird, 0.15);
+    birdState = 'flying'; flightStart = frame; slowFrames = 0; pouch = {...ANCHOR};
+  },
+};
+
+// mouse / touch
+function toWorld(e) { return {x: (e.clientX - offX) / scale, y: (e.clientY - offY) / scale}; }
+let mouseDown = false;
+cv.addEventListener('pointerdown', e => { const p = toWorld(e); mouseDown = ctl.grab(p.x, p.y, false); if (mouseDown) cv.setPointerCapture(e.pointerId); });
+cv.addEventListener('pointermove', e => { if (mouseDown) { const p = toWorld(e); ctl.move(p.x, p.y); } });
+cv.addEventListener('pointerup', () => { if (mouseDown) ctl.release(); mouseDown = false; });
+
+// ---------- hand tracking ----------
+let landmarker = null, video = $('video'), camc = $('camc'), cctx = camc.getContext('2d');
+let hand = {seen: false, x: 0, y: 0, pinch: false, ratio: 1}, lastVideoTime = -1;
+const PINCH_ON = 0.33, PINCH_OFF = 0.5, HAND_GAIN = 1.6;
+async function startCamera() {
+  $('err').textContent = 'Loading hand tracker…';
+  $('camBtn').disabled = true;
+  try {
+    const stream = await navigator.mediaDevices.getUserMedia({video: {width: 640, height: 480, facingMode: 'user'}});
+    video.srcObject = stream; await video.play();
+    const {FilesetResolver, HandLandmarker} = await import('https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/vision_bundle.mjs');
+    const fileset = await FilesetResolver.forVisionTasks('https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/wasm');
+    const opts = d => ({baseOptions: {modelAssetPath: 'https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task', delegate: d},
+      runningMode: 'VIDEO', numHands: 1, minHandDetectionConfidence: 0.6, minTrackingConfidence: 0.5});
+    try { landmarker = await HandLandmarker.createFromOptions(fileset, opts('GPU')); }
+    catch { landmarker = await HandLandmarker.createFromOptions(fileset, opts('CPU')); }
+    $('cam').style.display = 'block';
+    begin();
+  } catch (err) {
+    $('camBtn').disabled = false;
+    $('err').textContent = 'Could not start the camera: ' + (err.message || err) + '. Open the page from http://localhost or https, allow camera access, or play with the mouse.';
+  }
+}
+const BONES = [[0,1],[1,2],[2,3],[3,4],[0,5],[5,6],[6,7],[7,8],[5,9],[9,10],[10,11],[11,12],[9,13],[13,14],[14,15],[15,16],[13,17],[17,18],[18,19],[19,20],[0,17]];
+function trackHand() {
+  if (!landmarker || video.readyState < 2 || video.currentTime === lastVideoTime) return;
+  lastVideoTime = video.currentTime;
+  const res = landmarker.detectForVideo(video, performance.now());
+  cctx.clearRect(0, 0, 320, 240);
+  const lm = res.landmarks && res.landmarks[0];
+  if (!lm) { if (hand.seen && hand.pinch) ctl.release(); hand.seen = false; hand.pinch = false; return; }
+  const d = (a, b) => Math.hypot(lm[a].x - lm[b].x, lm[a].y - lm[b].y);
+  hand.ratio = d(4, 8) / Math.max(1e-4, d(0, 9));
+  // pinch point, mirrored so moving your hand right moves it right on screen
+  const px = (1 - (lm[4].x + lm[8].x) / 2) * W, py = ((lm[4].y + lm[8].y) / 2) * H;
+  if (!hand.seen) { hand.x = px; hand.y = py; }
+  hand.x += (px - hand.x) * 0.55; hand.y += (py - hand.y) * 0.55; hand.seen = true;
+  const was = hand.pinch;
+  if (!was && hand.ratio < PINCH_ON) hand.pinch = true;
+  else if (was && hand.ratio > PINCH_OFF) hand.pinch = false;
+  if (hand.pinch && !was) {
+    if (ended) { if (performance.now() - endAt > 900) $('endBtn').click(); }
+    else ctl.grab(hand.x, hand.y, true);
+  }
+  if (hand.pinch) ctl.move(hand.x, hand.y, HAND_GAIN);
+  if (!hand.pinch && was) ctl.release();
+  // draw skeleton in preview
+  cctx.lineWidth = 3; cctx.strokeStyle = hand.pinch ? '#ff8a1f' : '#ffffff';
+  cctx.beginPath();
+  for (const [a, b] of BONES) { cctx.moveTo(lm[a].x * 320, lm[a].y * 240); cctx.lineTo(lm[b].x * 320, lm[b].y * 240); }
+  cctx.stroke();
+  cctx.fillStyle = '#ff8a1f';
+  for (const i of [4, 8]) { cctx.beginPath(); cctx.arc(lm[i].x * 320, lm[i].y * 240, 6, 0, 7); cctx.fill(); }
+}
+
+// ---------- game loop ----------
+function update() {
+  frame++;
+  Engine.update(engine, STEP);
+  for (const b of toRemove) destroy(b);
+  toRemove.clear();
+  // fallen off the world
+  for (const b of blocks) if (b.position.y > H + 200 || b.position.x < -300 || b.position.x > W + 300) toRemove.add(b);
+
+  if (birdState === 'flying' && bird) {
+    const sp = Math.hypot(bird.velocity.x, bird.velocity.y);
+    slowFrames = sp < 0.35 ? slowFrames + 1 : 0;
+    const out = bird.position.x > W + 150 || bird.position.x < -150 || bird.position.y > H + 100;
+    if ((frame - flightStart > 60 && slowFrames > 45) || out || frame - flightStart > 600) {
+      poof(bird.position.x, bird.position.y);
+      Composite.remove(engine.world, bird); bird = null;
+      birdState = 'none';
+      if (targets > 0) {
+        if (birdsLeft > 0) setTimeout(() => !ended && nextBird(), 400);
+        else endPending = frame + 120;
+      }
+    }
+  }
+  if (endPending && frame >= endPending && !ended) { endPending = 0; finish(targets === 0); }
+
+  for (const p of particles) { p.x += p.vx; p.y += p.vy; p.vy += 0.15; p.vx *= 0.98; p.life--; }
+  particles = particles.filter(p => p.life > 0);
+  for (const p of popups) p.t++;
+  popups = popups.filter(p => p.t < 70);
+  updateTip();
+}
+function finish(won) {
+  if (won && bird && birdState !== 'flying') { Composite.remove(engine.world, bird); bird = null; }
+  ended = true; endAt = performance.now();
+  if (won) {
+    const bonus = (birdsLeft + (birdState === 'ready' ? 1 : 0)) * 10000;
+    score += bonus;
+    $('endTitle').textContent = level === LEVELS.length - 1 ? 'You beat every level!' : 'Level clear!';
+    $('endText').textContent = (bonus ? `Unused-bird bonus: ${bonus.toLocaleString()}. ` : '') + `Score: ${score.toLocaleString()}`;
+    $('endBtn').textContent = level === LEVELS.length - 1 ? 'Play again' : 'Next level';
+    $('endBtn').onclick = () => { if (level === LEVELS.length - 1) score = levelScore = 0; loadLevel(level + 1, true); };
+  } else {
+    $('endTitle').textContent = 'Out of birds';
+    $('endText').textContent = `${targets} spike-blob${targets > 1 ? 's' : ''} still standing.`;
+    $('endBtn').textContent = 'Try again';
+    $('endBtn').onclick = () => loadLevel(level);
+  }
+  $('endOv').classList.remove('hidden');
+}
+let usingHand = false;
+function updateTip() {
+  const tip = $('tip');
+  let t = '';
+  if (usingHand && !ended) {
+    if (!hand.seen) t = 'Show one hand to the camera';
+    else if (birdState === 'ready') t = 'Pinch to grab the bird';
+    else if (birdState === 'aiming') t = 'Pull back to aim, open fingers to launch';
+  } else if (!usingHand && birdState === 'ready' && !ended && frame < 600) t = 'Drag the bird back and let go';
+  tip.textContent = t; tip.classList.toggle('hidden', !t);
+}
+
+// ---------- drawing ----------
+const clouds = Array.from({length: 6}, (_, i) => ({x: i * 300 + Math.random() * 200, y: 80 + Math.random() * 180, s: 0.6 + Math.random() * 0.7}));
+function drawBackground() {
+  const g = ctx.createLinearGradient(0, -offY / scale, 0, G);
+  g.addColorStop(0, '#5fb6ec'); g.addColorStop(1, '#c9ecff');
+  ctx.fillStyle = g; ctx.fillRect(-offX / scale - 10, -offY / scale - 10, W + 2 * offX / scale + 20, H + 2 * offY / scale + 20);
+  ctx.fillStyle = '#fff4b8'; ctx.beginPath(); ctx.arc(1380, 150, 60, 0, 7); ctx.fill();
+  ctx.fillStyle = '#ffffffdd';
+  for (const c of clouds) {
+    const x = ((c.x + frame * 0.15 * c.s) % (W + 400)) - 200;
+    for (const [dx, dy, r] of [[0, 0, 36], [34, -14, 44], [74, 0, 34], [36, 10, 34]]) { ctx.beginPath(); ctx.arc(x + dx * c.s, c.y + dy * c.s, r * c.s, 0, 7); ctx.fill(); }
+  }
+  // far hills
+  ctx.fillStyle = '#9ed38a';
+  ctx.beginPath(); ctx.moveTo(-offX / scale - 10, G);
+  for (let x = -200; x <= W + 200; x += 40) ctx.lineTo(x, G - 120 - Math.sin(x / 180) * 50 - Math.sin(x / 67) * 15);
+  ctx.lineTo(W + offX / scale + 10, G); ctx.fill();
+  ctx.fillStyle = '#7bbf63';
+  ctx.beginPath(); ctx.moveTo(-offX / scale - 10, G);
+  for (let x = -200; x <= W + 200; x += 40) ctx.lineTo(x, G - 50 - Math.sin(x / 120 + 2) * 30);
+  ctx.lineTo(W + offX / scale + 10, G); ctx.fill();
+  // ground
+  ctx.fillStyle = '#5aa43f'; ctx.fillRect(-offX / scale - 10, G, W + 2 * offX / scale + 20, 18);
+  ctx.fillStyle = '#b07a43'; ctx.fillRect(-offX / scale - 10, G + 18, W + 2 * offX / scale + 20, H - G + offY / scale + 10);
+  ctx.fillStyle = '#9a6836';
+  for (let x = 0; x < W; x += 70) ctx.fillRect(x + (x % 140 ? 20 : 0), G + 40 + (x % 3) * 12, 26, 6);
+}
+function drawSlingBack() {
+  ctx.lineCap = 'round';
+  ctx.strokeStyle = '#6b3f1d'; ctx.lineWidth = 18;
+  ctx.beginPath(); ctx.moveTo(ANCHOR.x, G); ctx.lineTo(ANCHOR.x, ANCHOR.y + 60); ctx.lineTo(ANCHOR.x + 22, ANCHOR.y - 10); ctx.stroke();
+  if (birdState === 'aiming' || birdState === 'ready') {
+    ctx.strokeStyle = '#4a2a12'; ctx.lineWidth = 7;
+    ctx.beginPath(); ctx.moveTo(ANCHOR.x + 22, ANCHOR.y - 6); ctx.lineTo(pouch.x - 8, pouch.y); ctx.stroke();
+  }
+}
+function drawSlingFront() {
+  if (birdState === 'aiming' || birdState === 'ready') {
+    ctx.strokeStyle = '#4a2a12'; ctx.lineWidth = 7;
+    ctx.beginPath(); ctx.moveTo(ANCHOR.x - 22, ANCHOR.y - 6); ctx.lineTo(pouch.x - 8, pouch.y); ctx.stroke();
+    ctx.fillStyle = '#3b210d'; ctx.beginPath(); ctx.ellipse(pouch.x - 10, pouch.y, 9, 16, 0, 0, 7); ctx.fill();
+  }
+  ctx.strokeStyle = '#7d4a22'; ctx.lineWidth = 18; ctx.lineCap = 'round';
+  ctx.beginPath(); ctx.moveTo(ANCHOR.x, ANCHOR.y + 60); ctx.lineTo(ANCHOR.x - 22, ANCHOR.y - 10); ctx.stroke();
+}
+function drawBird(x, y, ang, col, r = BIRD_R, look = 1) {
+  ctx.save(); ctx.translate(x, y); ctx.rotate(ang);
+  // tail feathers
+  ctx.fillStyle = '#1d2340';
+  for (const a of [-0.4, 0, 0.4]) { ctx.save(); ctx.rotate(Math.PI + a); ctx.fillRect(r - 4, -3, 14, 6); ctx.restore(); }
+  ctx.fillStyle = col; ctx.beginPath(); ctx.arc(0, 0, r, 0, 7); ctx.fill();
+  ctx.strokeStyle = '#1d234055'; ctx.lineWidth = 2; ctx.stroke();
+  ctx.fillStyle = '#fff6e0'; ctx.beginPath(); ctx.ellipse(2, r * 0.45, r * 0.6, r * 0.42, 0, 0, 7); ctx.fill();
+  // tuft
+  ctx.fillStyle = col; ctx.beginPath(); ctx.moveTo(-4, -r + 2); ctx.quadraticCurveTo(-2, -r - 14, 8, -r - 8); ctx.quadraticCurveTo(2, -r - 2, 4, -r + 3); ctx.fill();
+  // eyes
+  for (const ex of [r * 0.1, r * 0.5]) {
+    ctx.fillStyle = '#fff'; ctx.beginPath(); ctx.arc(ex, -r * 0.2, r * 0.26, 0, 7); ctx.fill();
+    ctx.fillStyle = '#1d2340'; ctx.beginPath(); ctx.arc(ex + 2 * look, -r * 0.18, r * 0.12, 0, 7); ctx.fill();
+  }
+  ctx.strokeStyle = '#1d2340'; ctx.lineWidth = 4;
+  ctx.beginPath(); ctx.moveTo(r * -0.12, -r * 0.55); ctx.lineTo(r * 0.72, -r * 0.42); ctx.stroke();
+  // beak
+  ctx.fillStyle = '#ff9b1f'; ctx.beginPath(); ctx.moveTo(r * 0.55, r * 0.02); ctx.lineTo(r * 1.15, r * 0.16); ctx.lineTo(r * 0.55, r * 0.34); ctx.fill();
+  ctx.restore();
+}
+function drawTarget(b) {
+  const r = b.r, wob = Math.sin(frame / 10 + b.seed) * 1.5;
+  ctx.save(); ctx.translate(b.position.x, b.position.y); ctx.rotate(b.angle);
+  ctx.fillStyle = '#7d45c4';
+  ctx.beginPath();
+  for (let i = 0; i < 14; i++) { const a = i / 14 * Math.PI * 2, rr = i % 2 ? r + 1 : r + 8 + wob; ctx.lineTo(Math.cos(a) * rr, Math.sin(a) * rr); }
+  ctx.closePath(); ctx.fill();
+  ctx.fillStyle = '#a36be0'; ctx.beginPath(); ctx.arc(0, 0, r, 0, 7); ctx.fill();
+  ctx.fillStyle = '#fff'; ctx.beginPath(); ctx.arc(0, -r * 0.15, r * 0.45, 0, 7); ctx.fill();
+  ctx.fillStyle = '#1d2340'; ctx.beginPath(); ctx.arc(-r * 0.1, -r * 0.1, r * 0.2, 0, 7); ctx.fill();
+  ctx.lineWidth = 3; ctx.strokeStyle = '#1d2340';
+  ctx.beginPath(); ctx.moveTo(-r * 0.5, -r * 0.7); ctx.lineTo(r * 0.45, -r * 0.5); ctx.stroke();
+  ctx.beginPath(); ctx.arc(0, r * 0.6, r * 0.3, Math.PI * 1.15, Math.PI * 1.85); ctx.stroke();
+  if (b.hp < b.maxHp) { ctx.fillStyle = '#ffffffaa'; ctx.fillRect(r * 0.3, r * 0.2, 6, 3); }
+  ctx.restore();
+}
+function drawBlock(b) {
+  const m = MAT[b.kind];
+  ctx.save(); ctx.translate(b.position.x, b.position.y); ctx.rotate(b.angle);
+  ctx.fillStyle = m.fill; ctx.strokeStyle = m.edge; ctx.lineWidth = 3;
+  if (b.kind === 'glass') ctx.globalAlpha = 0.75;
+  ctx.fillRect(-b.w / 2, -b.h / 2, b.w, b.h); ctx.strokeRect(-b.w / 2 + 1.5, -b.h / 2 + 1.5, b.w - 3, b.h - 3);
+  ctx.globalAlpha = 1;
+  ctx.lineWidth = 1.5;
+  if (b.kind === 'wood') {
+    ctx.strokeStyle = '#a8733a'; const long = b.w > b.h;
+    for (let i = 1; i < 3; i++) { ctx.beginPath(); if (long) { ctx.moveTo(-b.w / 2 + 6, -b.h / 2 + i * b.h / 3); ctx.lineTo(b.w / 2 - 6, -b.h / 2 + i * b.h / 3); } else { ctx.moveTo(-b.w / 2 + i * b.w / 3, -b.h / 2 + 6); ctx.lineTo(-b.w / 2 + i * b.w / 3, b.h / 2 - 6); } ctx.stroke(); }
+  } else if (b.kind === 'glass') {
+    ctx.strokeStyle = '#ffffffcc'; ctx.lineWidth = 3;
+    ctx.beginPath(); ctx.moveTo(-b.w / 2 + 5, b.h / 2 - 8); ctx.lineTo(-b.w / 2 + Math.min(b.w, b.h) * 0.7, -b.h / 2 + 5); ctx.stroke();
+  } else {
+    ctx.fillStyle = '#8d95a1';
+    ctx.fillRect(-b.w / 4, -b.h / 4, 5, 5); ctx.fillRect(b.w / 6, b.h / 5, 4, 4);
+  }
+  // cracks as it takes damage
+  const dmg = 1 - b.hp / b.maxHp;
+  if (dmg > 0.2) {
+    ctx.strokeStyle = '#1d2340aa'; ctx.lineWidth = 1.5; ctx.beginPath();
+    ctx.moveTo(-b.w * 0.3, -b.h * 0.3); ctx.lineTo(0, 0); ctx.lineTo(b.w * 0.2, b.h * 0.35);
+    if (dmg > 0.55) { ctx.moveTo(0, 0); ctx.lineTo(b.w * 0.35, -b.h * 0.15); ctx.moveTo(-b.w * 0.1, b.h * 0.1); ctx.lineTo(-b.w * 0.35, b.h * 0.3); }
+    ctx.stroke();
+  }
+  ctx.restore();
+}
+function drawTrajectory() {
+  if (birdState !== 'aiming') return;
+  let x = pouch.x, y = pouch.y, vx = (ANCHOR.x - pouch.x) * POWER, vy = (ANCHOR.y - pouch.y) * POWER;
+  ctx.fillStyle = '#ffffff';
+  for (let i = 1; i <= 75; i++) {
+    vy += GRAV; vx *= 0.99; vy *= 0.99; x += vx; y += vy;
+    if (y > G) break;
+    if (i % 4 === 0) { ctx.globalAlpha = 1 - i / 85; ctx.beginPath(); ctx.arc(x, y, 5 - i / 25, 0, 7); ctx.fill(); }
+  }
+  ctx.globalAlpha = 1;
+}
+function render() {
+  const dpr = devicePixelRatio || 1;
+  ctx.setTransform(dpr * scale, 0, 0, dpr * scale, dpr * offX, dpr * offY);
+  drawBackground();
+  for (const l of ledges) {
+    const x = l.position.x - l.w / 2;
+    ctx.fillStyle = '#b07a43'; ctx.fillRect(x, l.top, l.w, G - l.top + 18);
+    ctx.fillStyle = '#9a6836';
+    for (let y = l.top + 34; y < G; y += 38) for (let i = 0; i < l.w - 70; i += 70) ctx.fillRect(x + 20 + i + (y % 76 ? 25 : 0), y, 24, 6);
+    ctx.fillStyle = '#5aa43f'; ctx.fillRect(x - 4, l.top - 2, l.w + 8, 16);
+  }
+  // waiting birds
+  for (let i = 0; i < birdsLeft; i++) {
+    const idx = LEVELS[level].birds - birdsLeft + i;
+    drawBird(ANCHOR.x - 60 - i * 38, G - 18, 0, BIRD_COLORS[idx % BIRD_COLORS.length], 18, 0);
+  }
+  drawSlingBack();
+  for (const b of blocks) b.kind === 'target' ? drawTarget(b) : drawBlock(b);
+  drawTrajectory();
+  if (bird) drawBird(bird.position.x, bird.position.y, bird.angle, bird.color);
+  drawSlingFront();
+  for (const p of particles) { ctx.globalAlpha = Math.min(1, p.life / 20); ctx.fillStyle = p.c; ctx.beginPath(); ctx.arc(p.x, p.y, p.r, 0, 7); ctx.fill(); }
+  ctx.globalAlpha = 1;
+  ctx.textAlign = 'center'; ctx.lineJoin = 'round';
+  for (const p of popups) {
+    ctx.globalAlpha = 1 - p.t / 70;
+    ctx.font = `800 ${p.big ? 34 : 22}px "Baloo 2", sans-serif`;
+    ctx.lineWidth = 5; ctx.strokeStyle = '#1d2340'; ctx.fillStyle = p.big ? '#ffd23f' : '#fff';
+    ctx.strokeText(p.txt, p.x, p.y - p.t * 0.8); ctx.fillText(p.txt, p.x, p.y - p.t * 0.8);
+  }
+  ctx.globalAlpha = 1;
+  // hand cursor
+  if (usingHand && hand.seen) {
+    ctx.lineWidth = 4; ctx.strokeStyle = hand.pinch ? '#ff8a1f' : '#ffffff';
+    const rr = 10 + Math.min(1, hand.ratio) * 22;
+    ctx.beginPath(); ctx.arc(hand.x, hand.y, rr, 0, 7); ctx.stroke();
+    ctx.fillStyle = hand.pinch ? '#ff8a1f' : '#ffffff88'; ctx.beginPath(); ctx.arc(hand.x, hand.y, 7, 0, 7); ctx.fill();
+  }
+  $('score').textContent = score.toLocaleString();
+}
+
+let acc = 0, last = 0, running = false;
+function loop(t) {
+  trackHand();
+  acc += Math.min(100, t - (last || t)); last = t;
+  while (acc >= STEP) { update(); acc -= STEP; }
+  render();
+  requestAnimationFrame(loop);
+}
+function begin() {
+  $('startOv').classList.add('hidden');
+  if (!running) { running = true; loadLevel(0); requestAnimationFrame(loop); }
+}
+$('camBtn').onclick = () => { usingHand = true; startCamera(); };
+$('mouseBtn').onclick = () => { usingHand = false; begin(); };
+$('restartBtn').onclick = () => { if (running) loadLevel(level); };
+// draw the scene behind the start card
+loadLevel(0); render();
+window.__game = {ctl, get state() { return {birdState, targets, birdsLeft, score, ended, level}; }};
+}
+</script>
+</body>
+</html>
